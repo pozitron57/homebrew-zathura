@@ -62,6 +62,18 @@ installing new plugins.
 d=$(brew --prefix zathura)/lib/zathura ; mkdir -p $d ; for n in cb djvu pdf-mupdf pdf-poppler ps ; do p=$(brew --prefix zathura-$n)/lib$n.dylib ; [[ -f $p ]] && ln -s $p $d ; done
 ```
 
+On macOS the formula keeps these links under `$(brew --prefix)/var/lib/zathura` across upgrades and reinstalls.
+If you already enabled plugins using the command above on an older installation, copy your links once before the first upgrade.
+
+```sh
+old="$(brew --prefix zathura)/lib/zathura"
+saved="$(brew --prefix)/var/lib/zathura"
+if [ -d "$old" ] && [ ! -L "$old" ]; then
+  mkdir -p "$saved"
+  cp -Rp -n "$old/." "$saved/"
+fi
+```
+
 ### App bundle
 
 To use zathura as macOS application, run following command.
@@ -84,6 +96,12 @@ set selection-clipboard clipboard
 ```
 
 Thanks to [geigi](https://github.com/geigi) (see [#5](https://github.com/zegervdv/homebrew-zathura/issues/5))
+
+To hide the status message when copying a selection, add this line to the same file.
+
+```
+set selection-notification false
+```
 
 # Uninstall
 

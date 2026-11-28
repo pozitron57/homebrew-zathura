@@ -1,0 +1,498 @@
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -57,6 +57,8 @@
+ build_dependencies = [libm, girara, glib, gio, gthread, gmodule, gtk3, cairo, magic, json_glib]
+ 
+ if host_machine.system() == 'darwin'
++  add_languages('objc', native: false)
++  build_dependencies += dependency('appleframeworks', modules: ['AppKit', 'Carbon'])
+   gtk_mac_integration = dependency('gtk-mac-integration-gtk3')
+   build_dependencies += gtk_mac_integration
+ endif
+@@ -148,6 +150,9 @@
+   'zathura/zathura.c',
+ )
+ sources += zathura_resources
++if host_machine.system() == 'darwin'
++  sources += files('zathura/mac-resize.m')
++endif
+ 
+ # header files to install
+ headers = files(
+diff --git a/girara-gtk/callbacks.c b/girara-gtk/callbacks.c
+--- a/girara-gtk/callbacks.c
++++ b/girara-gtk/callbacks.c
+@@ -14,59 +14,92 @@
+ #include <glib/gi18n-lib.h>
+ #include <string.h>
+ 
++#ifdef GDK_WINDOWING_QUARTZ
++#include <Carbon/Carbon.h>
++#include <gdk/gdkquartz.h>
++#endif
++
+ static const guint ALL_ACCELS_MASK = GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK;
+ static const guint MOUSE_MASK      = GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK | GDK_BUTTON1_MASK |
+                                 GDK_BUTTON2_MASK | GDK_BUTTON3_MASK | GDK_BUTTON4_MASK | GDK_BUTTON5_MASK;
+ 
+-static bool clean_mask(GtkWidget* widget, guint hardware_keycode, GdkModifierType state, gint group, guint* clean,
+-                       guint* keyval) {
++#ifdef GDK_WINDOWING_QUARTZ
++static guint ascii_layout_key(const UCKeyboardLayout* layout, guint keycode, gboolean shift, gboolean caps) {
++  UInt32 dead_state = 0;
++  UniChar chars[4];
++  UniCharCount count = 0;
++  OSStatus result = UCKeyTranslate(layout, keycode, kUCKeyActionDisplay, shift ? shiftKey >> 8 : 0,
++                                   LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead_state,
++                                   G_N_ELEMENTS(chars), &count, chars);
++  if (result != noErr || count != 1 || chars[0] < ' ' || chars[0] > '~') {
++    return 0;
++  }
++  return caps ? g_ascii_toupper((gchar)chars[0]) : chars[0];
++}
++
++static guint russian_shortcut_key(const GdkEventKey* event, guint original, guint* clean) {
++  TISInputSourceRef current = TISCopyCurrentKeyboardLayoutInputSource();
++  if (current == NULL) {
++    return original;
++  }
++  CFArrayRef languages = TISGetInputSourceProperty(current, kTISPropertyInputSourceLanguages);
++  gboolean russian = languages != NULL &&
++      CFArrayContainsValue(languages, CFRangeMake(0, CFArrayGetCount(languages)), CFSTR("ru"));
++  CFRelease(current);
++  if (!russian) {
++    return original;
++  }
++
++  TISInputSourceRef ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
++  if (ascii == NULL) {
++    return original;
++  }
++  CFDataRef data = TISGetInputSourceProperty(ascii, kTISPropertyUnicodeKeyLayoutData);
++  const UCKeyboardLayout* layout = data == NULL ? NULL : (const UCKeyboardLayout*)CFDataGetBytePtr(data);
++  guint key = 0;
++  if (layout != NULL) {
++    gboolean shift = (event->state & GDK_SHIFT_MASK) != 0;
++    gboolean caps = (event->state & GDK_LOCK_MASK) != 0;
++    key = ascii_layout_key(layout, event->hardware_keycode, shift, caps);
++    if (key != 0 && clean != NULL) {
++      *clean = event->state & ALL_ACCELS_MASK;
++      if (shift && key != ascii_layout_key(layout, event->hardware_keycode, FALSE, caps)) {
++        *clean &= ~GDK_SHIFT_MASK;
++      }
++    }
++  }
++  CFRelease(ascii);
++  return key != 0 ? key : original;
++}
++#endif
++
++guint girara_shortcut_keyval(GtkWidget* widget, const GdkEventKey* event, guint* clean) {
+   GdkDisplay* display      = gtk_widget_get_display(widget);
+   GdkModifierType consumed = 0;
+-
+-  if ((gdk_keymap_translate_keyboard_state(gdk_keymap_get_for_display(display), hardware_keycode, state, group, keyval,
+-                                           NULL, NULL, &consumed)) == FALSE) {
+-    return false;
++  guint key                = 0;
++
++  if (!gdk_keymap_translate_keyboard_state(gdk_keymap_get_for_display(display), event->hardware_keycode,
++                                           event->state, event->group, &key, NULL, NULL, &consumed)) {
++    return 0;
+   }
+ 
+   if (clean != NULL) {
+-    *clean = state & ~consumed & ALL_ACCELS_MASK;
+-  }
+-
++    *clean = event->state & ~consumed & ALL_ACCELS_MASK;
++  }
++
++#ifdef GDK_WINDOWING_QUARTZ
++  /* Keep function, keypad and modifier keysyms distinct from printable shortcuts. */
++  if (GDK_IS_QUARTZ_DISPLAY(display) && (key < GDK_KEY_ISO_Lock || key > GDK_KEY_Delete) &&
++      (!GTK_IS_EDITABLE(widget) || (event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK)))) {
++    key = russian_shortcut_key(event, key, clean);
++  }
++#endif
+   /* numpad numbers */
+-  switch (*keyval) {
+-  case GDK_KEY_KP_0:
+-    *keyval = GDK_KEY_0;
+-    break;
+-  case GDK_KEY_KP_1:
+-    *keyval = GDK_KEY_1;
+-    break;
+-  case GDK_KEY_KP_2:
+-    *keyval = GDK_KEY_2;
+-    break;
+-  case GDK_KEY_KP_3:
+-    *keyval = GDK_KEY_3;
+-    break;
+-  case GDK_KEY_KP_4:
+-    *keyval = GDK_KEY_4;
+-    break;
+-  case GDK_KEY_KP_5:
+-    *keyval = GDK_KEY_5;
+-    break;
+-  case GDK_KEY_KP_6:
+-    *keyval = GDK_KEY_6;
+-    break;
+-  case GDK_KEY_KP_7:
+-    *keyval = GDK_KEY_7;
+-    break;
+-  case GDK_KEY_KP_8:
+-    *keyval = GDK_KEY_8;
+-    break;
+-  case GDK_KEY_KP_9:
+-    *keyval = GDK_KEY_9;
+-    break;
+-  }
+-
+-  return true;
++  if (key >= GDK_KEY_KP_0 && key <= GDK_KEY_KP_9) {
++    key = GDK_KEY_0 + (key - GDK_KEY_KP_0);
++  }
++
++  return key;
+ }
+ 
+ /* callback implementation */
+@@ -74,9 +107,8 @@
+   g_return_val_if_fail(session != NULL, FALSE);
+ 
+   guint clean  = 0;
+-  guint keyval = 0;
+-
+-  if (clean_mask(widget, event->hardware_keycode, event->state, event->group, &clean, &keyval) == false) {
++  guint keyval = girara_shortcut_keyval(widget, event, &clean);
++  if (keyval == 0) {
+     return false;
+   }
+ 
+@@ -429,10 +461,9 @@
+     }
+   }
+ 
+-  guint keyval = 0;
+   guint clean  = 0;
+-  if (clean_mask(entry, event->hardware_keycode, event->state, event->group, &clean, &keyval) == false) {
+-    girara_debug("clean_mask returned false.");
++  guint keyval = girara_shortcut_keyval(entry, event, &clean);
++  if (keyval == 0) {
+     return false;
+   }
+   girara_debug("Proccessing key %u with mask %x.", keyval, clean);
+diff --git a/girara-gtk/callbacks.h b/girara-gtk/callbacks.h
+--- a/girara-gtk/callbacks.h
++++ b/girara-gtk/callbacks.h
+@@ -5,6 +5,9 @@
+ 
+ #include "types.h"
+ #include <gtk/gtk.h>
++
++/* Resolve a command key and its unconsumed modifiers without modifying the text input event. */
++guint girara_shortcut_keyval(GtkWidget* widget, const GdkEventKey* event, guint* clean);
+ 
+ /**
+  * Callback definition for an inputbar key press event handler
+diff --git a/zathura/marks.c b/zathura/marks.c
+--- a/zathura/marks.c
++++ b/zathura/marks.c
+@@ -16,7 +16,7 @@
+ static void mark_add(zathura_t* zathura, int key);
+ static void mark_evaluate(zathura_t* zathura, int key);
+ 
+-static gboolean cb_marks_view_key_press_event_add(GtkWidget* UNUSED(widget), GdkEventKey* event, gpointer user_data) {
++static gboolean cb_marks_view_key_press_event_add(GtkWidget* widget, GdkEventKey* event, gpointer user_data) {
+   g_return_val_if_fail(user_data != NULL, FALSE);
+   girara_session_t* session = user_data;
+   g_return_val_if_fail(session->gtk.view != NULL, FALSE);
+@@ -29,17 +29,17 @@
+                                                        G_CALLBACK(girara_callback_view_key_press_event), session);
+ 
+   /* evaluate key */
+-  if (((event->keyval >= '0' && event->keyval <= '9') || (event->keyval >= 'a' && event->keyval <= 'z') ||
+-       (event->keyval >= 'A' && event->keyval <= 'Z')) == false) {
++  guint key = girara_shortcut_keyval(widget, event, NULL);
++  if (key > 127 || !g_ascii_isalnum((gchar)key)) {
+     return FALSE;
+   }
+ 
+-  mark_add(zathura, event->keyval);
++  mark_add(zathura, key);
+ 
+   return TRUE;
+ }
+ 
+-static gboolean cb_marks_view_key_press_event_evaluate(GtkWidget* UNUSED(widget), GdkEventKey* event,
++static gboolean cb_marks_view_key_press_event_evaluate(GtkWidget* widget, GdkEventKey* event,
+                                                        gpointer user_data) {
+   g_return_val_if_fail(user_data != NULL, FALSE);
+   girara_session_t* session = user_data;
+@@ -53,12 +53,12 @@
+                                                        G_CALLBACK(girara_callback_view_key_press_event), session);
+ 
+   /* evaluate key */
+-  if (((event->keyval >= '0' && event->keyval <= '9') || (event->keyval >= 'a' && event->keyval <= 'z') ||
+-       (event->keyval >= 'A' && event->keyval <= 'Z')) == false) {
++  guint key = girara_shortcut_keyval(widget, event, NULL);
++  if (key > 127 || !g_ascii_isalnum((gchar)key)) {
+     return TRUE;
+   }
+ 
+-  mark_evaluate(zathura, event->keyval);
++  mark_evaluate(zathura, key);
+ 
+   return TRUE;
+ }
+diff --git a/zathura/page-widget.c b/zathura/page-widget.c
+--- a/zathura/page-widget.c
++++ b/zathura/page-widget.c
+@@ -51,6 +51,7 @@
+   } images;
+ 
+   struct {
++    GdkEventType primary_press;
+     zathura_rectangle_t selection; /**< x1 y1: click point, x2 y2: current position */
+     gboolean over_link;
+   } mouse;
+@@ -82,6 +83,7 @@
+ static gboolean cb_zathura_page_widget_button_press_event(GtkWidget* widget, GdkEventButton* button);
+ static gboolean cb_zathura_page_widget_button_release_event(GtkWidget* widget, GdkEventButton* button);
+ static gboolean cb_zathura_page_widget_motion_notify(GtkWidget* widget, GdkEventMotion* event);
++static gboolean cb_page_grab_broken(GtkWidget* widget, GdkEventGrabBroken* event);
+ static gboolean cb_zathura_page_widget_leave_notify(GtkWidget* widget, GdkEventCrossing* event);
+ static gboolean cb_zathura_page_widget_popup_menu(GtkWidget* widget);
+ static void cb_menu_image_copy(GtkMenuItem* item, ZathuraPage* page);
+@@ -126,6 +128,7 @@
+   widget_class->button_press_event   = cb_zathura_page_widget_button_press_event;
+   widget_class->button_release_event = cb_zathura_page_widget_button_release_event;
+   widget_class->motion_notify_event  = cb_zathura_page_widget_motion_notify;
++  widget_class->grab_broken_event    = cb_page_grab_broken;
+   widget_class->leave_notify_event   = cb_zathura_page_widget_leave_notify;
+   widget_class->popup_menu           = cb_zathura_page_widget_popup_menu;
+ 
+@@ -217,11 +220,8 @@
+   priv->images.retrieved = false;
+   priv->images.current   = NULL;
+ 
+-  priv->mouse.selection.x1 = -1;
+-  priv->mouse.selection.y1 = -1;
+-  priv->mouse.selection.x2 = -1;
+-  priv->mouse.selection.y2 = -1;
+-  priv->mouse.over_link    = false;
++  priv->mouse.primary_press = GDK_NOTHING;
++  priv->mouse.over_link     = false;
+ 
+   priv->highlighter.bounds.x1 = -1;
+   priv->highlighter.bounds.y1 = -1;
+@@ -1012,6 +1012,9 @@
+   ZathuraPage* page        = ZATHURA_PAGE(widget);
+   ZathuraPagePrivate* priv = zathura_page_widget_get_instance_private(page);
+ 
++  if (button->button == GDK_BUTTON_PRIMARY) {
++    priv->mouse.primary_press = GDK_NOTHING;
++  }
+   if (girara_callback_view_button_press_event(widget, button, priv->zathura->ui.session) == true) {
+     return true;
+   }
+@@ -1019,6 +1022,7 @@
+   zathura_page_widget_clear_selection(page);
+ 
+   if (button->button == GDK_BUTTON_PRIMARY) { /* left click */
++    priv->mouse.primary_press = button->type;
+     if (button->type == GDK_BUTTON_PRESS) {
+       /* start the selection */
+       double x, y;
+@@ -1028,13 +1032,6 @@
+       priv->mouse.selection.y1 = y;
+       priv->mouse.selection.x2 = x;
+       priv->mouse.selection.y2 = y;
+-
+-    } else if (button->type == GDK_2BUTTON_PRESS || button->type == GDK_3BUTTON_PRESS) {
+-      /* abort the selection */
+-      priv->mouse.selection.x1 = -1;
+-      priv->mouse.selection.y1 = -1;
+-      priv->mouse.selection.x2 = -1;
+-      priv->mouse.selection.y2 = -1;
+     }
+ 
+     return true;
+@@ -1063,6 +1060,10 @@
+ 
+   const int oldx = button->x;
+   const int oldy = button->y;
++  GdkEventType press = priv->mouse.primary_press;
++  if (button->button == GDK_BUTTON_PRIMARY) {
++    priv->mouse.primary_press = GDK_NOTHING;
++  }
+ 
+   button->x /= scale;
+   button->y /= scale;
+@@ -1072,13 +1073,11 @@
+   button->x = oldx;
+   button->y = oldy;
+ 
+-  if (button->button != GDK_BUTTON_PRIMARY) {
++  if (button->button != GDK_BUTTON_PRIMARY || press == GDK_NOTHING) {
+     return false;
+   }
+ 
+-  if (priv->mouse.selection.x2 == -1 && priv->mouse.selection.y2 == -1) {
+-    /* simple single click */
+-    /* get links */
++  if (press == GDK_2BUTTON_PRESS || press == GDK_3BUTTON_PRESS) {
+     if (priv->zathura->global.double_click_follow) {
+       evaluate_link_at_mouse_position(page, oldx, oldy);
+     }
+@@ -1100,12 +1099,16 @@
+     g_free(text);
+   }
+ 
+-  priv->mouse.selection.x1 = -1;
+-  priv->mouse.selection.y1 = -1;
+-  priv->mouse.selection.x2 = -1;
+-  priv->mouse.selection.y2 = -1;
+-
+   return false;
++}
++
++static gboolean cb_page_grab_broken(GtkWidget* widget, GdkEventGrabBroken* event) {
++  if (!event->keyboard) {
++    ZathuraPagePrivate* priv = zathura_page_widget_get_instance_private(ZATHURA_PAGE(widget));
++    priv->mouse.primary_press = GDK_NOTHING;
++  }
++  GtkWidgetClass* parent = GTK_WIDGET_CLASS(zathura_page_widget_parent_class);
++  return parent->grab_broken_event != NULL && parent->grab_broken_event(widget, event);
+ }
+ 
+ static zathura_rectangle_t next_selection_rectangle(double basepoint_x, double basepoint_y, double next_x,
+@@ -1142,6 +1145,10 @@
+   const double scale           = zathura_document_get_scale(document);
+ 
+   if (event->state & GDK_BUTTON1_MASK) { /* holding left mouse button */
++    /* A focus click can deliver motion and release without a press on this page. */
++    if (priv->mouse.primary_press != GDK_BUTTON_PRESS) {
++      return false;
++    }
+     zathura_page_widget_clear_selection(page);
+     if (event->state & priv->zathura->global.highlighter_modmask) {
+       double x, y;
+diff --git a/zathura/zathura.c b/zathura/zathura.c
+--- a/zathura/zathura.c
++++ b/zathura/zathura.c
+@@ -50,6 +50,9 @@
+ #include "resources.h"
+ #include "synctex.h"
+ #include "content-type.h"
++#ifdef GDK_WINDOWING_QUARTZ
++#include "mac-resize.h"
++#endif
+ 
+ typedef struct zathura_document_info_s {
+   zathura_t* zathura;
+@@ -247,6 +250,9 @@
+ 
+   g_signal_connect(G_OBJECT(zathura->ui.session->gtk.window), "configure-event", G_CALLBACK(cb_widget_configured),
+                    zathura);
++#ifdef GDK_WINDOWING_QUARTZ
++  zathura_mac_enable_edge_resize(zathura->ui.session->gtk.window);
++#endif
+ 
+   /* initialize the screen-changed handler to 0 (i.e. invalid) */
+   zathura->signals.monitors_changed_handler = 0;
+diff --git a/zathura/mac-resize.h b/zathura/mac-resize.h
+new file mode 100644
+--- /dev/null
++++ b/zathura/mac-resize.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: Zlib */
++#pragma once
++
++#include <gtk/gtk.h>
++
++void zathura_mac_enable_edge_resize(GtkWidget* widget);
+diff --git a/zathura/mac-resize.m b/zathura/mac-resize.m
+new file mode 100644
+--- /dev/null
++++ b/zathura/mac-resize.m
+@@ -0,0 +1,77 @@
++/* SPDX-License-Identifier: Zlib */
++#include "mac-resize.h"
++
++#ifdef GDK_WINDOWING_QUARTZ
++#import <AppKit/AppKit.h>
++#include <gdk/gdkquartz.h>
++#include <gdk/quartz/gdkquartz-cocoa-access.h>
++
++static GdkFilterReturn resize_filter(GdkXEvent* native_event, GdkEvent* translated, gpointer data) {
++  NSEvent* event = (NSEvent*)native_event;
++  if (event.type != NSEventTypeLeftMouseDown || event.clickCount != 1 ||
++      (event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl |
++                              NSEventModifierFlagOption | NSEventModifierFlagCommand))) {
++    return GDK_FILTER_CONTINUE;
++  }
++
++  GdkWindow* window = gtk_widget_get_window(GTK_WIDGET(data));
++  NSWindow* native = event.window;
++  if (!GDK_IS_QUARTZ_WINDOW(window) || native == nil || native != gdk_quartz_window_get_nswindow(window) ||
++      !(native.styleMask & NSWindowStyleMaskResizable) || (native.styleMask & NSWindowStyleMaskFullScreen)) {
++    return GDK_FILTER_CONTINUE;
++  }
++  NSRect frame = native.frame;
++  NSPoint point = [native convertPointToScreen:event.locationInWindow];
++  // Use logical points so the same edge can be grabbed on Retina and external displays.
++  const CGFloat border = 8;
++  if (!NSPointInRect(point, NSInsetRect(frame, -border, -border))) {
++    return GDK_FILTER_CONTINUE;
++  }
++  BOOL left = point.x <= NSMinX(frame) + border;
++  BOOL right = point.x >= NSMaxX(frame) - border;
++  BOOL bottom = point.y <= NSMinY(frame) + border;
++  BOOL top = point.y >= NSMaxY(frame) - border;
++  if (!left && !right && !bottom && !top) {
++    return GDK_FILTER_CONTINUE;
++  }
++  // On compact title bars the standard buttons can extend into the top strip.
++  if (top) {
++    for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton; ++kind) {
++      NSButton* button = [native standardWindowButton:kind];
++      if (button != nil && !button.isHiddenOrHasHiddenAncestor &&
++          NSPointInRect([button convertPoint:event.locationInWindow fromView:nil], button.bounds)) {
++        return GDK_FILTER_CONTINUE;
++      }
++    }
++  }
++
++  GdkWindowEdge edge;
++  if (top) {
++    edge = left ? GDK_WINDOW_EDGE_NORTH_WEST : right ? GDK_WINDOW_EDGE_NORTH_EAST : GDK_WINDOW_EDGE_NORTH;
++  } else if (bottom) {
++    edge = left ? GDK_WINDOW_EDGE_SOUTH_WEST : right ? GDK_WINDOW_EDGE_SOUTH_EAST : GDK_WINDOW_EDGE_SOUTH;
++  } else {
++    edge = left ? GDK_WINDOW_EDGE_WEST : GDK_WINDOW_EDGE_EAST;
++  }
++  // Start Quartz's GDK resize tracking before the PDF can claim the button press.
++  NSRect content = [native contentRectForFrameRect:frame];
++  gint root_x, root_y;
++  gdk_window_get_root_coords(window, point.x - NSMinX(content), NSMaxY(content) - point.y, &root_x, &root_y);
++  gdk_window_begin_resize_drag(window, edge, 1, root_x, root_y, (guint32)(event.timestamp * 1000));
++
++  // Quartz forwards GDK_FILTER_REMOVE to AppKit, which can start a second resize
++  // and consume the button release. Deliver a no-op GDK event for this press.
++  translated->type = GDK_NOTHING;
++  return GDK_FILTER_TRANSLATE;
++}
++
++static void remove_resize_filter(GtkWidget* widget, gpointer unused) {
++  (void)unused;
++  gdk_window_remove_filter(NULL, resize_filter, widget);
++}
++
++void zathura_mac_enable_edge_resize(GtkWidget* widget) {
++  gdk_window_add_filter(NULL, resize_filter, widget);
++  g_signal_connect(widget, "destroy", G_CALLBACK(remove_resize_filter), NULL);
++}
++#endif

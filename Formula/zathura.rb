@@ -4,6 +4,7 @@ class Zathura < Formula
   url "https://github.com/pwmt/zathura/archive/refs/tags/2026.02.09.tar.gz"
   sha256 "ee890591608a79e75e9719054c4f29c4a611172484e93e43126651d3d5cd9477"
   license "Zlib"
+  revision 2
   head "https://github.com/pwmt/zathura.git", branch: "develop"
 
   livecheck do
@@ -17,6 +18,7 @@ class Zathura < Formula
   depends_on "pkg-config" => :build
   depends_on "sphinx-doc" => :build
   depends_on "adwaita-icon-theme"
+  depends_on "cairo"
   depends_on "desktop-file-utils"
   depends_on "gettext"
   depends_on "girara"
@@ -24,6 +26,7 @@ class Zathura < Formula
   depends_on "intltool"
   depends_on "json-glib"
   depends_on "libmagic"
+  depends_on "pango"
   depends_on "synctex" => :optional
   on_macos do
     depends_on "gtk+3"
@@ -38,6 +41,11 @@ class Zathura < Formula
   on_macos do
     option "with-no-titlebar", "Remove the title bar on macOS"
 
+    patch do
+      url "file://#{__dir__}/../patches/macos-window-and-input.diff"
+      sha256 "72c88feb51cecdfe2a810ae218ce55d99c69946e5188e496b890b470df4675e6"
+    end
+
     if build.with? "no-titlebar"
       # Optionally remove the title bar on macOS with the "-T" or "--no-titlebar" arguments
       patch do
@@ -45,7 +53,6 @@ class Zathura < Formula
         sha256 "5243224b088bcbac7bfce93322d58b8bd23a6d4011d9395040ed1f897ae569ad"
       end
     end
-    
   end
 
   def install
@@ -60,6 +67,15 @@ class Zathura < Formula
       system "ninja"
       system "ninja", "install"
     end
+  end
+
+  def post_install
+    return unless OS.mac?
+
+    # Plugin selection is user-managed and should survive replacement of the keg.
+    plugins = var/"lib/zathura"
+    plugins.mkpath
+    lib.install_symlink plugins unless (lib/"zathura").exist?
   end
 
   def caveats
