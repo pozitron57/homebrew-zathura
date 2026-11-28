@@ -1,0 +1,241 @@
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -94,6 +94,10 @@
+ if synctex.found()
+   build_dependencies += synctex
+   defines += '-DWITH_SYNCTEX'
++endif
++
++if host_machine.system() == 'darwin'
++  build_dependencies += dependency('appleframeworks', modules: 'Carbon')
+ endif
+ 
+ # generate version header file
+diff --git a/girara-gtk/callbacks.c b/girara-gtk/callbacks.c
+--- a/girara-gtk/callbacks.c
++++ b/girara-gtk/callbacks.c
+@@ -14,59 +14,92 @@
+ #include <glib/gi18n-lib.h>
+ #include <string.h>
+ 
++#ifdef GDK_WINDOWING_QUARTZ
++#include <Carbon/Carbon.h>
++#include <gdk/gdkquartz.h>
++#endif
++
+ static const guint ALL_ACCELS_MASK = GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK;
+ static const guint MOUSE_MASK      = GDK_CONTROL_MASK | GDK_SHIFT_MASK | GDK_MOD1_MASK | GDK_BUTTON1_MASK |
+                                 GDK_BUTTON2_MASK | GDK_BUTTON3_MASK | GDK_BUTTON4_MASK | GDK_BUTTON5_MASK;
+ 
+-static bool clean_mask(GtkWidget* widget, guint hardware_keycode, GdkModifierType state, gint group, guint* clean,
+-                       guint* keyval) {
++#ifdef GDK_WINDOWING_QUARTZ
++static guint ascii_layout_key(const UCKeyboardLayout* layout, guint keycode, gboolean shift, gboolean caps) {
++  UInt32 dead_state = 0;
++  UniChar chars[4];
++  UniCharCount count = 0;
++  OSStatus result = UCKeyTranslate(layout, keycode, kUCKeyActionDisplay, shift ? shiftKey >> 8 : 0,
++                                   LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead_state,
++                                   G_N_ELEMENTS(chars), &count, chars);
++  if (result != noErr || count != 1 || chars[0] < ' ' || chars[0] > '~') {
++    return 0;
++  }
++  return caps ? g_ascii_toupper((gchar)chars[0]) : chars[0];
++}
++
++static guint russian_shortcut_key(const GdkEventKey* event, guint original, guint* clean) {
++  TISInputSourceRef current = TISCopyCurrentKeyboardLayoutInputSource();
++  if (current == NULL) {
++    return original;
++  }
++  CFArrayRef languages = TISGetInputSourceProperty(current, kTISPropertyInputSourceLanguages);
++  gboolean russian = languages != NULL &&
++      CFArrayContainsValue(languages, CFRangeMake(0, CFArrayGetCount(languages)), CFSTR("ru"));
++  CFRelease(current);
++  if (!russian) {
++    return original;
++  }
++
++  TISInputSourceRef ascii = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
++  if (ascii == NULL) {
++    return original;
++  }
++  CFDataRef data = TISGetInputSourceProperty(ascii, kTISPropertyUnicodeKeyLayoutData);
++  const UCKeyboardLayout* layout = data == NULL ? NULL : (const UCKeyboardLayout*)CFDataGetBytePtr(data);
++  guint key = 0;
++  if (layout != NULL) {
++    gboolean shift = (event->state & GDK_SHIFT_MASK) != 0;
++    gboolean caps = (event->state & GDK_LOCK_MASK) != 0;
++    key = ascii_layout_key(layout, event->hardware_keycode, shift, caps);
++    if (key != 0 && clean != NULL) {
++      *clean = event->state & ALL_ACCELS_MASK;
++      if (shift && key != ascii_layout_key(layout, event->hardware_keycode, FALSE, caps)) {
++        *clean &= ~GDK_SHIFT_MASK;
++      }
++    }
++  }
++  CFRelease(ascii);
++  return key != 0 ? key : original;
++}
++#endif
++
++guint girara_shortcut_keyval(GtkWidget* widget, const GdkEventKey* event, guint* clean) {
+   GdkDisplay* display      = gtk_widget_get_display(widget);
+   GdkModifierType consumed = 0;
+-
+-  if ((gdk_keymap_translate_keyboard_state(gdk_keymap_get_for_display(display), hardware_keycode, state, group, keyval,
+-                                           NULL, NULL, &consumed)) == FALSE) {
+-    return false;
++  guint key                = 0;
++
++  if (!gdk_keymap_translate_keyboard_state(gdk_keymap_get_for_display(display), event->hardware_keycode,
++                                           event->state, event->group, &key, NULL, NULL, &consumed)) {
++    return 0;
+   }
+ 
+   if (clean != NULL) {
+-    *clean = state & ~consumed & ALL_ACCELS_MASK;
+-  }
+-
++    *clean = event->state & ~consumed & ALL_ACCELS_MASK;
++  }
++
++#ifdef GDK_WINDOWING_QUARTZ
++  /* Keep function, keypad and modifier keysyms distinct from printable shortcuts. */
++  if (GDK_IS_QUARTZ_DISPLAY(display) && (key < GDK_KEY_ISO_Lock || key > GDK_KEY_Delete) &&
++      (!GTK_IS_EDITABLE(widget) || (event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK)))) {
++    key = russian_shortcut_key(event, key, clean);
++  }
++#endif
+   /* numpad numbers */
+-  switch (*keyval) {
+-  case GDK_KEY_KP_0:
+-    *keyval = GDK_KEY_0;
+-    break;
+-  case GDK_KEY_KP_1:
+-    *keyval = GDK_KEY_1;
+-    break;
+-  case GDK_KEY_KP_2:
+-    *keyval = GDK_KEY_2;
+-    break;
+-  case GDK_KEY_KP_3:
+-    *keyval = GDK_KEY_3;
+-    break;
+-  case GDK_KEY_KP_4:
+-    *keyval = GDK_KEY_4;
+-    break;
+-  case GDK_KEY_KP_5:
+-    *keyval = GDK_KEY_5;
+-    break;
+-  case GDK_KEY_KP_6:
+-    *keyval = GDK_KEY_6;
+-    break;
+-  case GDK_KEY_KP_7:
+-    *keyval = GDK_KEY_7;
+-    break;
+-  case GDK_KEY_KP_8:
+-    *keyval = GDK_KEY_8;
+-    break;
+-  case GDK_KEY_KP_9:
+-    *keyval = GDK_KEY_9;
+-    break;
+-  }
+-
+-  return true;
++  if (key >= GDK_KEY_KP_0 && key <= GDK_KEY_KP_9) {
++    key = GDK_KEY_0 + (key - GDK_KEY_KP_0);
++  }
++
++  return key;
+ }
+ 
+ /* callback implementation */
+@@ -74,9 +107,8 @@
+   g_return_val_if_fail(session != NULL, FALSE);
+ 
+   guint clean  = 0;
+-  guint keyval = 0;
+-
+-  if (clean_mask(widget, event->hardware_keycode, event->state, event->group, &clean, &keyval) == false) {
++  guint keyval = girara_shortcut_keyval(widget, event, &clean);
++  if (keyval == 0) {
+     return false;
+   }
+ 
+@@ -429,10 +461,9 @@
+     }
+   }
+ 
+-  guint keyval = 0;
+   guint clean  = 0;
+-  if (clean_mask(entry, event->hardware_keycode, event->state, event->group, &clean, &keyval) == false) {
+-    girara_debug("clean_mask returned false.");
++  guint keyval = girara_shortcut_keyval(entry, event, &clean);
++  if (keyval == 0) {
+     return false;
+   }
+   girara_debug("Proccessing key %u with mask %x.", keyval, clean);
+diff --git a/girara-gtk/callbacks.h b/girara-gtk/callbacks.h
+--- a/girara-gtk/callbacks.h
++++ b/girara-gtk/callbacks.h
+@@ -5,6 +5,9 @@
+ 
+ #include "types.h"
+ #include <gtk/gtk.h>
++
++/* Resolve a command key and its unconsumed modifiers without modifying the text input event. */
++guint girara_shortcut_keyval(GtkWidget* widget, const GdkEventKey* event, guint* clean);
+ 
+ /**
+  * Callback definition for an inputbar key press event handler
+diff --git a/zathura/marks.c b/zathura/marks.c
+--- a/zathura/marks.c
++++ b/zathura/marks.c
+@@ -16,7 +16,7 @@
+ static void mark_add(zathura_t* zathura, int key);
+ static void mark_evaluate(zathura_t* zathura, int key);
+ 
+-static gboolean cb_marks_view_key_press_event_add(GtkWidget* UNUSED(widget), GdkEventKey* event, gpointer user_data) {
++static gboolean cb_marks_view_key_press_event_add(GtkWidget* widget, GdkEventKey* event, gpointer user_data) {
+   g_return_val_if_fail(user_data != NULL, FALSE);
+   girara_session_t* session = user_data;
+   g_return_val_if_fail(session->gtk.view != NULL, FALSE);
+@@ -29,17 +29,17 @@
+                                                        G_CALLBACK(girara_callback_view_key_press_event), session);
+ 
+   /* evaluate key */
+-  if (((event->keyval >= '0' && event->keyval <= '9') || (event->keyval >= 'a' && event->keyval <= 'z') ||
+-       (event->keyval >= 'A' && event->keyval <= 'Z')) == false) {
++  guint key = girara_shortcut_keyval(widget, event, NULL);
++  if (key > 127 || !g_ascii_isalnum((gchar)key)) {
+     return FALSE;
+   }
+ 
+-  mark_add(zathura, event->keyval);
++  mark_add(zathura, key);
+ 
+   return TRUE;
+ }
+ 
+-static gboolean cb_marks_view_key_press_event_evaluate(GtkWidget* UNUSED(widget), GdkEventKey* event,
++static gboolean cb_marks_view_key_press_event_evaluate(GtkWidget* widget, GdkEventKey* event,
+                                                        gpointer user_data) {
+   g_return_val_if_fail(user_data != NULL, FALSE);
+   girara_session_t* session = user_data;
+@@ -53,12 +53,12 @@
+                                                        G_CALLBACK(girara_callback_view_key_press_event), session);
+ 
+   /* evaluate key */
+-  if (((event->keyval >= '0' && event->keyval <= '9') || (event->keyval >= 'a' && event->keyval <= 'z') ||
+-       (event->keyval >= 'A' && event->keyval <= 'Z')) == false) {
++  guint key = girara_shortcut_keyval(widget, event, NULL);
++  if (key > 127 || !g_ascii_isalnum((gchar)key)) {
+     return TRUE;
+   }
+ 
+-  mark_evaluate(zathura, event->keyval);
++  mark_evaluate(zathura, key);
+ 
+   return TRUE;
+ }

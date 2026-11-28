@@ -1,0 +1,133 @@
+diff --git a/zathura/page-widget.c b/zathura/page-widget.c
+--- a/zathura/page-widget.c
++++ b/zathura/page-widget.c
+@@ -51,6 +51,7 @@
+   } images;
+ 
+   struct {
++    GdkEventType primary_press;
+     zathura_rectangle_t selection; /**< x1 y1: click point, x2 y2: current position */
+     gboolean over_link;
+   } mouse;
+@@ -82,6 +83,7 @@
+ static gboolean cb_zathura_page_widget_button_press_event(GtkWidget* widget, GdkEventButton* button);
+ static gboolean cb_zathura_page_widget_button_release_event(GtkWidget* widget, GdkEventButton* button);
+ static gboolean cb_zathura_page_widget_motion_notify(GtkWidget* widget, GdkEventMotion* event);
++static gboolean cb_page_grab_broken(GtkWidget* widget, GdkEventGrabBroken* event);
+ static gboolean cb_zathura_page_widget_leave_notify(GtkWidget* widget, GdkEventCrossing* event);
+ static gboolean cb_zathura_page_widget_popup_menu(GtkWidget* widget);
+ static void cb_menu_image_copy(GtkMenuItem* item, ZathuraPage* page);
+@@ -126,6 +128,7 @@
+   widget_class->button_press_event   = cb_zathura_page_widget_button_press_event;
+   widget_class->button_release_event = cb_zathura_page_widget_button_release_event;
+   widget_class->motion_notify_event  = cb_zathura_page_widget_motion_notify;
++  widget_class->grab_broken_event    = cb_page_grab_broken;
+   widget_class->leave_notify_event   = cb_zathura_page_widget_leave_notify;
+   widget_class->popup_menu           = cb_zathura_page_widget_popup_menu;
+ 
+@@ -217,11 +220,8 @@
+   priv->images.retrieved = false;
+   priv->images.current   = NULL;
+ 
+-  priv->mouse.selection.x1 = -1;
+-  priv->mouse.selection.y1 = -1;
+-  priv->mouse.selection.x2 = -1;
+-  priv->mouse.selection.y2 = -1;
+-  priv->mouse.over_link    = false;
++  priv->mouse.primary_press = GDK_NOTHING;
++  priv->mouse.over_link     = false;
+ 
+   priv->highlighter.bounds.x1 = -1;
+   priv->highlighter.bounds.y1 = -1;
+@@ -1012,6 +1012,9 @@
+   ZathuraPage* page        = ZATHURA_PAGE(widget);
+   ZathuraPagePrivate* priv = zathura_page_widget_get_instance_private(page);
+ 
++  if (button->button == GDK_BUTTON_PRIMARY) {
++    priv->mouse.primary_press = GDK_NOTHING;
++  }
+   if (girara_callback_view_button_press_event(widget, button, priv->zathura->ui.session) == true) {
+     return true;
+   }
+@@ -1019,6 +1022,7 @@
+   zathura_page_widget_clear_selection(page);
+ 
+   if (button->button == GDK_BUTTON_PRIMARY) { /* left click */
++    priv->mouse.primary_press = button->type;
+     if (button->type == GDK_BUTTON_PRESS) {
+       /* start the selection */
+       double x, y;
+@@ -1028,13 +1032,6 @@
+       priv->mouse.selection.y1 = y;
+       priv->mouse.selection.x2 = x;
+       priv->mouse.selection.y2 = y;
+-
+-    } else if (button->type == GDK_2BUTTON_PRESS || button->type == GDK_3BUTTON_PRESS) {
+-      /* abort the selection */
+-      priv->mouse.selection.x1 = -1;
+-      priv->mouse.selection.y1 = -1;
+-      priv->mouse.selection.x2 = -1;
+-      priv->mouse.selection.y2 = -1;
+     }
+ 
+     return true;
+@@ -1063,6 +1060,10 @@
+ 
+   const int oldx = button->x;
+   const int oldy = button->y;
++  GdkEventType press = priv->mouse.primary_press;
++  if (button->button == GDK_BUTTON_PRIMARY) {
++    priv->mouse.primary_press = GDK_NOTHING;
++  }
+ 
+   button->x /= scale;
+   button->y /= scale;
+@@ -1072,13 +1073,11 @@
+   button->x = oldx;
+   button->y = oldy;
+ 
+-  if (button->button != GDK_BUTTON_PRIMARY) {
++  if (button->button != GDK_BUTTON_PRIMARY || press == GDK_NOTHING) {
+     return false;
+   }
+ 
+-  if (priv->mouse.selection.x2 == -1 && priv->mouse.selection.y2 == -1) {
+-    /* simple single click */
+-    /* get links */
++  if (press == GDK_2BUTTON_PRESS || press == GDK_3BUTTON_PRESS) {
+     if (priv->zathura->global.double_click_follow) {
+       evaluate_link_at_mouse_position(page, oldx, oldy);
+     }
+@@ -1100,12 +1099,16 @@
+     g_free(text);
+   }
+ 
+-  priv->mouse.selection.x1 = -1;
+-  priv->mouse.selection.y1 = -1;
+-  priv->mouse.selection.x2 = -1;
+-  priv->mouse.selection.y2 = -1;
+-
+   return false;
++}
++
++static gboolean cb_page_grab_broken(GtkWidget* widget, GdkEventGrabBroken* event) {
++  if (!event->keyboard) {
++    ZathuraPagePrivate* priv = zathura_page_widget_get_instance_private(ZATHURA_PAGE(widget));
++    priv->mouse.primary_press = GDK_NOTHING;
++  }
++  GtkWidgetClass* parent = GTK_WIDGET_CLASS(zathura_page_widget_parent_class);
++  return parent->grab_broken_event != NULL && parent->grab_broken_event(widget, event);
+ }
+ 
+ static zathura_rectangle_t next_selection_rectangle(double basepoint_x, double basepoint_y, double next_x,
+@@ -1142,6 +1145,10 @@
+   const double scale           = zathura_document_get_scale(document);
+ 
+   if (event->state & GDK_BUTTON1_MASK) { /* holding left mouse button */
++    /* A focus click can deliver motion and release without a press on this page. */
++    if (priv->mouse.primary_press != GDK_BUTTON_PRESS) {
++      return false;
++    }
+     zathura_page_widget_clear_selection(page);
+     if (event->state & priv->zathura->global.highlighter_modmask) {
+       double x, y;

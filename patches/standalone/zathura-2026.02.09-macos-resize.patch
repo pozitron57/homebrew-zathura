@@ -1,0 +1,138 @@
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -57,6 +57,8 @@
+ build_dependencies = [libm, girara, glib, gio, gthread, gmodule, gtk3, cairo, magic, json_glib]
+ 
+ if host_machine.system() == 'darwin'
++  add_languages('objc', native: false)
++  build_dependencies += dependency('appleframeworks', modules: 'AppKit')
+   gtk_mac_integration = dependency('gtk-mac-integration-gtk3')
+   build_dependencies += gtk_mac_integration
+ endif
+@@ -148,6 +150,9 @@
+   'zathura/zathura.c',
+ )
+ sources += zathura_resources
++if host_machine.system() == 'darwin'
++  sources += files('zathura/mac-resize.m')
++endif
+ 
+ # header files to install
+ headers = files(
+diff --git a/zathura/zathura.c b/zathura/zathura.c
+--- a/zathura/zathura.c
++++ b/zathura/zathura.c
+@@ -50,6 +50,9 @@
+ #include "resources.h"
+ #include "synctex.h"
+ #include "content-type.h"
++#ifdef GDK_WINDOWING_QUARTZ
++#include "mac-resize.h"
++#endif
+ 
+ typedef struct zathura_document_info_s {
+   zathura_t* zathura;
+@@ -247,6 +250,9 @@
+ 
+   g_signal_connect(G_OBJECT(zathura->ui.session->gtk.window), "configure-event", G_CALLBACK(cb_widget_configured),
+                    zathura);
++#ifdef GDK_WINDOWING_QUARTZ
++  zathura_mac_enable_edge_resize(zathura->ui.session->gtk.window);
++#endif
+ 
+   /* initialize the screen-changed handler to 0 (i.e. invalid) */
+   zathura->signals.monitors_changed_handler = 0;
+diff --git a/zathura/mac-resize.h b/zathura/mac-resize.h
+new file mode 100644
+--- /dev/null
++++ b/zathura/mac-resize.h
+@@ -0,0 +1,6 @@
++/* SPDX-License-Identifier: Zlib */
++#pragma once
++
++#include <gtk/gtk.h>
++
++void zathura_mac_enable_edge_resize(GtkWidget* widget);
+diff --git a/zathura/mac-resize.m b/zathura/mac-resize.m
+new file mode 100644
+--- /dev/null
++++ b/zathura/mac-resize.m
+@@ -0,0 +1,77 @@
++/* SPDX-License-Identifier: Zlib */
++#include "mac-resize.h"
++
++#ifdef GDK_WINDOWING_QUARTZ
++#import <AppKit/AppKit.h>
++#include <gdk/gdkquartz.h>
++#include <gdk/quartz/gdkquartz-cocoa-access.h>
++
++static GdkFilterReturn resize_filter(GdkXEvent* native_event, GdkEvent* translated, gpointer data) {
++  NSEvent* event = (NSEvent*)native_event;
++  if (event.type != NSEventTypeLeftMouseDown || event.clickCount != 1 ||
++      (event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl |
++                              NSEventModifierFlagOption | NSEventModifierFlagCommand))) {
++    return GDK_FILTER_CONTINUE;
++  }
++
++  GdkWindow* window = gtk_widget_get_window(GTK_WIDGET(data));
++  NSWindow* native = event.window;
++  if (!GDK_IS_QUARTZ_WINDOW(window) || native == nil || native != gdk_quartz_window_get_nswindow(window) ||
++      !(native.styleMask & NSWindowStyleMaskResizable) || (native.styleMask & NSWindowStyleMaskFullScreen)) {
++    return GDK_FILTER_CONTINUE;
++  }
++  NSRect frame = native.frame;
++  NSPoint point = [native convertPointToScreen:event.locationInWindow];
++  // Use logical points so the same edge can be grabbed on Retina and external displays.
++  const CGFloat border = 8;
++  if (!NSPointInRect(point, NSInsetRect(frame, -border, -border))) {
++    return GDK_FILTER_CONTINUE;
++  }
++  BOOL left = point.x <= NSMinX(frame) + border;
++  BOOL right = point.x >= NSMaxX(frame) - border;
++  BOOL bottom = point.y <= NSMinY(frame) + border;
++  BOOL top = point.y >= NSMaxY(frame) - border;
++  if (!left && !right && !bottom && !top) {
++    return GDK_FILTER_CONTINUE;
++  }
++  // On compact title bars the standard buttons can extend into the top strip.
++  if (top) {
++    for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton; ++kind) {
++      NSButton* button = [native standardWindowButton:kind];
++      if (button != nil && !button.isHiddenOrHasHiddenAncestor &&
++          NSPointInRect([button convertPoint:event.locationInWindow fromView:nil], button.bounds)) {
++        return GDK_FILTER_CONTINUE;
++      }
++    }
++  }
++
++  GdkWindowEdge edge;
++  if (top) {
++    edge = left ? GDK_WINDOW_EDGE_NORTH_WEST : right ? GDK_WINDOW_EDGE_NORTH_EAST : GDK_WINDOW_EDGE_NORTH;
++  } else if (bottom) {
++    edge = left ? GDK_WINDOW_EDGE_SOUTH_WEST : right ? GDK_WINDOW_EDGE_SOUTH_EAST : GDK_WINDOW_EDGE_SOUTH;
++  } else {
++    edge = left ? GDK_WINDOW_EDGE_WEST : GDK_WINDOW_EDGE_EAST;
++  }
++  // Start Quartz's GDK resize tracking before the PDF can claim the button press.
++  NSRect content = [native contentRectForFrameRect:frame];
++  gint root_x, root_y;
++  gdk_window_get_root_coords(window, point.x - NSMinX(content), NSMaxY(content) - point.y, &root_x, &root_y);
++  gdk_window_begin_resize_drag(window, edge, 1, root_x, root_y, (guint32)(event.timestamp * 1000));
++
++  // Quartz forwards GDK_FILTER_REMOVE to AppKit, which can start a second resize
++  // and consume the button release. Deliver a no-op GDK event for this press.
++  translated->type = GDK_NOTHING;
++  return GDK_FILTER_TRANSLATE;
++}
++
++static void remove_resize_filter(GtkWidget* widget, gpointer unused) {
++  (void)unused;
++  gdk_window_remove_filter(NULL, resize_filter, widget);
++}
++
++void zathura_mac_enable_edge_resize(GtkWidget* widget) {
++  gdk_window_add_filter(NULL, resize_filter, widget);
++  g_signal_connect(widget, "destroy", G_CALLBACK(remove_resize_filter), NULL);
++}
++#endif
