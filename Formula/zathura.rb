@@ -27,7 +27,7 @@ class Zathura < Formula
   depends_on "json-glib"
   depends_on "libmagic"
   depends_on "pango"
-  depends_on "synctex" => :optional
+  depends_on "pozitron57/zathura/synctex" => :optional
   on_macos do
     depends_on "gtk+3"
     depends_on "gtk-mac-integration"
@@ -62,8 +62,10 @@ class Zathura < Formula
     # TODO: Find out why it is not added correctly for Linux
     ENV["PKG_CONFIG_PATH"] = "#{ENV["PKG_CONFIG_PATH"]}:#{Formula["girara"].prefix}/lib/x86_64-linux-gnu/pkgconfig"
 
+    args = std_meson_args
+    args << "-Dsynctex=enabled" if build.with? "synctex"
     mkdir "build" do
-      system "meson", *std_meson_args, ".."
+      system "meson", *args, ".."
       system "ninja"
       system "ninja", "install"
     end

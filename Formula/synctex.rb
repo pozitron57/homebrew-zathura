@@ -5,6 +5,7 @@ class Synctex < Formula
   version "2024"
   # sha256 "a6571bf8cce8cff50dd5e29cbe78ae6f1c2c32d132604aa7ba11e4114c9dc981"
   license "MIT"
+  revision 1
   head "https://github.com/jlaurens/synctex.git", branch: "main"
 
   livecheck do

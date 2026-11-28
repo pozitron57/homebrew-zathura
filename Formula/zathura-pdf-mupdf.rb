@@ -15,7 +15,7 @@ class ZathuraPdfMupdf < Formula
   depends_on "ninja" => :build
   depends_on "pkg-config" => :build
   depends_on "mupdf"
-  depends_on "zathura"
+  depends_on "pozitron57/zathura/zathura"
 
   def install
     inreplace "meson.build", "zathura.get_variable(pkgconfig: 'plugindir')", "prefix"
