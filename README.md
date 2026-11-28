@@ -1,126 +1,38 @@
-# Zathura
+# Zathura for macOS
 
-Homebrew formulae to install Zathura and supporting PDF plugins on macOS.
-
-## Tap this repository
+## Install this fork
 
 ```sh
-brew tap homebrew-zathura/zathura
-```
+brew tap pozitron57/zathura
+brew install pozitron57/zathura/synctex
+brew install --with-synctex pozitron57/zathura/zathura
+brew install pozitron57/zathura/zathura-pdf-poppler \
+             pozitron57/zathura/zathura-djvu \
+             pozitron57/zathura/zathura-ps
 
-## Install zathura
+prefix="$(brew --prefix)"
+for plugin in pdf-poppler djvu ps; do
+  ln -sfn "$prefix/opt/zathura-$plugin/lib$plugin.dylib" "$prefix/var/lib/zathura/lib$plugin.dylib"
+done
 
-> [!NOTE]
-> If you want a comprehensive guide on installing zathura, check out [@ejmastnak](https://github.com/ejmastnak)'s guide [here](https://ejmastnak.com/tutorials/vim-latex/pdf-reader/#zathura-macos)
-
-Zathura uses a plugin based system for supported document types
-which means that you need install not only zathura itself,
-but at least one plugin. At this moment zathura has 5 official plugins:
-
-- `zathura-cb` for Comic Book Archive files (.cbr, .cbz, .cbt, etc.)
-- `zathura-djvu` for DjVu files (.djvu, .djv)
-- `zathura-pdf-mupdf` for PDF files (.pdf) via MuPDF backend
-- `zathura-pdf-poppler` for PDF files (.pdf) via Poppler backend
-- `zathura-ps` for PostScript files (.ps, .eps)
-
-To use zathura as PDF viewer you need either `zathura-pdf-mupdf`
-or `zathura-pdf-poppler` plugin. It is not recommended to install
-both plugins since zathura will use only one of them, and which
-one depends on the implementation and may change at any time.
-
-### Install zathura
-
-> [!warning]
-> Installing zathura with `--HEAD` flag is deprecated and will not work. Please use the commands below.
-
-```sh
-brew install zathura
-```
-
-(or Optionally) with Synctex:
-
-```sh
-brew install zathura --with-synctex
-```
-
-### Install plugins
-
-Install all required plugins. Note that `zathura` requires either
-`zathura-pdf-mupdf` or `zathura-pdf-poppler` plugin in order to
-render PDFs.
-
-```sh
-brew install [zathura-cb] [zathura-djvu] [zathura-pdf-mupdf] [zathura-pdf-poppler] [zathura-ps]
-```
-
-After you install all required plugins you need to put them in
-a directory where zathura can find them. To do this, run the
-following command. You have to run this command only after
-installing new plugins.
-
-```sh
-d=$(brew --prefix zathura)/lib/zathura ; mkdir -p $d ; for n in cb djvu pdf-mupdf pdf-poppler ps ; do p=$(brew --prefix zathura-$n)/lib$n.dylib ; [[ -f $p ]] && ln -s $p $d ; done
-```
-
-On macOS the formula keeps these links under `$(brew --prefix)/var/lib/zathura` across upgrades and reinstalls.
-If you already enabled plugins using the command above on an older installation, copy your links once before the first upgrade.
-
-```sh
-old="$(brew --prefix zathura)/lib/zathura"
-saved="$(brew --prefix)/var/lib/zathura"
-if [ -d "$old" ] && [ ! -L "$old" ]; then
-  mkdir -p "$saved"
-  cp -Rp -n "$old/." "$saved/"
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/zathura"
+mkdir -p "$config_dir"
+settings='set selection-clipboard clipboard
+set selection-notification false'
+if [ "$(tail -n 2 "$config_dir/zathurarc" 2>/dev/null)" != "$settings" ]; then
+  printf '\n%s\n' "$settings" >> "$config_dir/zathurarc"
 fi
+
+zathura --version
 ```
 
-### App bundle
+## Differences from upstream
 
-To use zathura as macOS application, run following command.
-You have to run this command each time you're installing new
-plugins to update bundle info.
+- Dragging a window edge or corner resizes the window continuously. [Resize patch](patches/standalone/zathura-2026.02.09-macos-resize.patch)
+- A click that focuses an inactive window leaves the selection and clipboard alone. Dragging still selects text. [Focus-click patch](patches/standalone/zathura-2026.02.09-focus-click.patch)
+- With a Russian keyboard layout, `j`, `k`, `gg` and other shortcuts work on the same physical keys. Search and command entry still accept Cyrillic. [Keyboard patch](patches/standalone/zathura-2026.02.09-russian-shortcuts.patch)
+- The commands above use Zathura’s built-in settings to copy selected text to the macOS clipboard and hide the copy notification.
+- Enabled plugins survive `brew upgrade` and `brew reinstall`. The plugin formulae use this fork’s Zathura.
+- `--with-synctex` builds against this fork’s SyncTeX library. Its `pkg-config` metadata reports the API version and header path Zathura needs.
 
-```sh
-curl https://raw.githubusercontent.com/homebrew-zathura/homebrew-zathura/refs/heads/master/convert-into-app.sh | sh
-```
-
-If this does not work, try downloading the script from the repo
-and running it manually.
-
-## Copying to clipboard
-
-Add the following to your `~/.config/zathura/zathurarc`:
-
-```sh
-set selection-clipboard clipboard
-```
-
-Thanks to [geigi](https://github.com/geigi) (see [#5](https://github.com/zegervdv/homebrew-zathura/issues/5))
-
-To hide the status message when copying a selection, add this line to the same file.
-
-```
-set selection-notification false
-```
-
-# Uninstall
-
-Homebrew will throw errors unless you uninstall plugins before Zathura.
-
-```sh
-brew uninstall --force zathura-pdf-mupdf
-brew uninstall --ignore-dependencies --force girara
-brew uninstall zathura
-```
-
-Optionally untap the repo
-
-```sh
-brew untap $(brew tap | grep zathura)
-```
-
-## Roadmap
-
-- [ ] Frameless windows
-- [ ] Better app bundle and icon
-- [x] More plugin support (CB and EPUP formats, full list [here](https://archlinux.org/packages/?q=zathura-))
+[Upstream Homebrew tap README](https://github.com/homebrew-zathura/homebrew-zathura#readme)
